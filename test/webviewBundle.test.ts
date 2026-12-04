@@ -26,5 +26,5 @@ describe('webview bundle', () => {
     // The page has no Node, so the bundle must not depend on it.
     const script = readFileSync(path.join(dir, 'main.js'), 'utf8');
     expect(script).not.toMatch(/require\(["']node:/);
-  });
+  }, 180_000); // a full production build; it alone can take ~50 s on a busy Windows machine
 });

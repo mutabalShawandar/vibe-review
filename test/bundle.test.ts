@@ -62,5 +62,5 @@ describe('bundled extension', () => {
     expect(registered).toEqual(
       expect.arrayContaining(['vibeReview.open', 'vibeReview.logChanges', 'vibeReview.analyzeActiveFile', 'vibeReview.buildGraph']),
     );
-  });
+  }, 180_000); // bundles the whole extension; slow on a busy machine, like the webview build
 });
