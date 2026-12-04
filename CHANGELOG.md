@@ -6,6 +6,15 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 Changes are listed under the day they landed, newest first. There is no tagged release yet.
 
+### 2026-12-04
+
+#### Added
+- A *Compare with* menu in the toolbar chooses what counts as changed: the last commit (HEAD, as before), the session start (the files as they were when you first opened the panel in this window), or a snapshot you took. The graph, the status bar and *Log Changes* all use the same choice, and it is remembered per workspace. The status bar says what it compares with when it is not the last commit, e.g. `Vibe Review: 3 changed since snapshot 14:32`. The menu is hidden in a folder that is not a git repository.
+- **Vibe Review: Take Snapshot** (also *Take snapshot now* in the menu) saves the files as they are and shows only what changes from there. Snapshots are kept in git under a private ref (`refs/vibe-review/snapshots/`) without touching your staging area, branches, stash or files. The newest 20 are kept, plus the 3 newest session starts, so reloading the window never pushes out a snapshot you took.
+
+#### Fixed
+- Temporary index folders (`vibe-review-index-*` in the system temp folder) left behind by a crashed VS Code are deleted the next time the extension starts. The folder name now holds the id of the process that made it, so a running window's folders are never touched.
+
 ### 2026-10-27
 
 #### Added

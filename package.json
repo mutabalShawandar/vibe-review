@@ -40,6 +40,10 @@
         "title": "Vibe Review: Open"
       },
       {
+        "command": "vibeReview.takeSnapshot",
+        "title": "Vibe Review: Take Snapshot"
+      },
+      {
         "command": "vibeReview.logChanges",
         "title": "Vibe Review: Log Changes (debug)"
       },

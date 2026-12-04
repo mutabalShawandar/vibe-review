@@ -1,14 +1,18 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { GitChangeProvider } from './changes/GitChangeProvider';
+import { snapshotIndexCache } from './changes/SnapshotIndexCache';
+import { sweepTempFolders } from './changes/tempFolderSweep';
 import type { GraphScope } from './core/types';
 import { createFrameworkRegistry } from './frameworks';
 import { createRegistry } from './languages';
+import { formatTime } from './ui/compareWith';
 import { ReviewPanel } from './ui/ReviewPanel';
 import { ReviewStatusBar } from './ui/ReviewStatusBar';
 import { ChangeWatcher } from './workspace/ChangeWatcher';
 import { ParserLoader } from './parser/ParserLoader';
 import { NodeResolveContext } from './workspace/NodeResolveContext';
+import { BaselineService } from './workspace/BaselineService';
 import { GraphService } from './workspace/GraphService';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -22,15 +26,55 @@ export function activate(context: vscode.ExtensionContext): void {
   // Knows which language strategy handles which file; see src/languages/index.ts.
   const registry = createRegistry();
 
+  // A crashed VS Code leaves its private git index folders in the temp folder; delete those
+  // of windows that are gone. In the background: it must never slow down or break startup.
+  void sweepTempFolders().catch(() => undefined);
+
+  // What the changes are compared with (HEAD or a snapshot), per workspace folder. The graph,
+  // the status bar and Log Changes all ask it, so they always agree. The choice is
+  // remembered per workspace (workspaceState).
+  const baselines = new BaselineService(context.workspaceState);
+
   // Scans the workspace and builds graphs; its cache is shared by the panel and the debug commands.
-  const graphService = new GraphService(registry, parser, createFrameworkRegistry());
+  const graphService = new GraphService(registry, parser, createFrameworkRegistry(), baselines);
 
   // Notices file changes from any tool; the panel and the status bar both listen to it.
   const watcher = new ChangeWatcher();
-  context.subscriptions.push(watcher, new ReviewStatusBar(watcher));
+  context.subscriptions.push(watcher, new ReviewStatusBar(watcher, baselines));
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('vibeReview.open', () => ReviewPanel.show(context, graphService, watcher)),
+    vscode.commands.registerCommand('vibeReview.open', () => {
+      ReviewPanel.show(context, graphService, watcher, baselines);
+      // The session starts when this window first opens the panel: save the files as they are
+      // now, so "Session start" can be picked in the Compare with menu. Only once per window
+      // (later calls do nothing), and not on activation, so people who never open the panel
+      // pay nothing. When agent sessions are known (Claude Code hooks), they start it instead.
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (folder) {
+        void baselines.startSession(folder.uri.fsPath);
+      }
+    }),
+
+    // Save the files as they are now and compare with them from here on. Also run by the
+    // "Take snapshot now" entry of the Compare with menu.
+    vscode.commands.registerCommand('vibeReview.takeSnapshot', async () => {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (!folder) {
+        vscode.window.showWarningMessage('Vibe Review: open a folder first.');
+        return;
+      }
+      try {
+        const snapshot = await baselines.takeSnapshot(folder.uri.fsPath);
+        vscode.window.setStatusBarMessage(
+          `Vibe Review: snapshot ${formatTime(new Date(snapshot.createdAt))} taken; showing changes since then`,
+          4000,
+        );
+      } catch (error) {
+        // Most likely the folder is not a git repository, or git is missing.
+        const reason = error instanceof Error ? error.message : String(error);
+        vscode.window.showWarningMessage(`Vibe Review: could not take a snapshot. Is this folder a git repository? (${reason})`);
+      }
+    }),
 
     // Temporary step 3 command: prints git's view of the changes so we can verify them.
     vscode.commands.registerCommand('vibeReview.logChanges', async () => {
@@ -43,7 +87,10 @@ export function activate(context: vscode.ExtensionContext): void {
       output.show(true); // reveal the channel without stealing focus from the editor
       output.appendLine(`--- Changes in ${folder.uri.fsPath} ---`);
       try {
-        const changes = await new GitChangeProvider(folder.uri.fsPath).getChanges();
+        // The same baseline as the graph and the status bar.
+        const baseline = await baselines.baselineFor(folder.uri.fsPath);
+        output.appendLine(`Compared with: ${baseline.kind === 'head' ? 'HEAD' : `snapshot tree ${baseline.tree}`}`);
+        const changes = await new GitChangeProvider(folder.uri.fsPath, baseline).getChanges();
         if (changes.length === 0) {
           output.appendLine('(no changes)');
         }
@@ -205,4 +252,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
 }
 
-export function deactivate(): void {}
+/**
+ * Called when VS Code shuts the extension down. Deletes the kept snapshot indexes (see
+ * SnapshotIndexCache); VS Code waits for the returned promise for a short while.
+ */
+export function deactivate(): Promise<void> {
+  return snapshotIndexCache.dispose();
+}
