@@ -8,6 +8,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,8 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GitChangeProvider } from '../src/changes/GitChangeProvider';
 import { GitSnapshot } from '../src/changes/GitSnapshot';
+import { SnapshotIndexCache } from '../src/changes/SnapshotIndexCache';
+import { runGit } from '../src/workspace/git';
 
 // These tests run real git in a throwaway repository.
 let dir: string;
@@ -94,8 +97,33 @@ describe('GitChangeProvider against a snapshot', () => {
     writeFileSync(path.join(dir, file), content);
   };
   const remove = (file: string) => unlinkSync(path.join(dir, file));
-  const sinceSnapshot = (tree: string, root = dir) =>
-    new GitChangeProvider(root, { kind: 'tree', tree }).getChanges();
+  /**
+   * Each test gets its own index cache, made inside its own folder (`cacheParent`), so
+   * what the cache leaves behind can be checked exactly and never mixes with temporary
+   * folders made at the same time by other test files. `gitCalls` records every git
+   * command the cache starts, to see which work was skipped.
+   */
+  let cacheParent: string;
+  let cache: SnapshotIndexCache;
+  let gitCalls: string[][];
+  const newCache = (maxEntries?: number) =>
+    new SnapshotIndexCache({
+      maxEntries,
+      parentDir: cacheParent,
+      run: (cwd, args, options) => {
+        gitCalls.push(args);
+        return runGit(cwd, args, options);
+      },
+    });
+  /** How many recorded git calls were this command, e.g. "read-tree". */
+  const callsOf = (command: string) => gitCalls.filter((args) => args.includes(command)).length;
+  const sinceSnapshot = (tree: string, root = dir, withCache = cache) =>
+    new GitChangeProvider(root, { kind: 'tree', tree }, withCache).getChanges();
+  /** The folders of the kept indexes, one per snapshot tree. */
+  const keptIndexes = async () => {
+    const folder = await cache.folderPath();
+    return folder && existsSync(folder) ? readdirSync(folder) : [];
+  };
   /** Sorted by path, so tests do not depend on the order git lists things in. */
   const byPath = (changes: { path: string }[]) => [...changes].sort((a, b) => a.path.localeCompare(b.path));
   const indexBytes = () => {
@@ -104,34 +132,16 @@ describe('GitChangeProvider against a snapshot', () => {
   };
   /** --no-optional-locks: reading the status must not itself rewrite the index. */
   const status = () => git('--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all').toString();
-  /**
-   * Run `fn` with the system temp folder pointed at a fresh private folder, and return
-   * what is left in it afterwards. Private, so temporary indexes made at the same time by
-   * other test files (running in other processes) can never be mistaken for ours.
-   */
-  const leftInTemp = async (fn: () => Promise<unknown>) => {
-    const privateTemp = mkdtempSync(path.join(tmpdir(), 'vibe-review-tmp-'));
-    const saved = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
-    // os.tmpdir() reads TMP/TEMP on Windows and TMPDIR elsewhere, on every call.
-    Object.assign(process.env, { TMP: privateTemp, TEMP: privateTemp, TMPDIR: privateTemp });
-    try {
-      await fn();
-      return readdirSync(privateTemp);
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) {
-          delete process.env[name];
-        } else {
-          process.env[name] = value;
-        }
-      }
-      rmSync(privateTemp, { recursive: true, force: true, maxRetries: 3 });
-    }
-  };
-
   beforeEach(() => {
     // Byte-exact line endings on Windows, so line numbers are about our code only.
     git('config', 'core.autocrlf', 'false');
+    cacheParent = mkdtempSync(path.join(tmpdir(), 'vibe-review-cache-test-'));
+    gitCalls = [];
+    cache = newCache();
+  });
+  afterEach(async () => {
+    await cache.dispose();
+    rmSync(cacheParent, { recursive: true, force: true, maxRetries: 3 });
   });
 
   it('reports only the edits, new files and deletions made after the snapshot', async () => {
@@ -219,19 +229,18 @@ describe('GitChangeProvider against a snapshot', () => {
     const indexBefore = indexBytes();
     const statusBefore = status();
 
-    let changes: { path: string; kind: string }[] = [];
-    const left = await leftInTemp(async () => {
-      changes = await sinceSnapshot(tree);
-    });
-
-    expect(byPath(changes).map((c) => `${c.kind} ${c.path}`)).toEqual([
-      'modified a.ts',
-      'deleted b.ts',
-      'added later.ts',
-    ]);
+    const expected = ['modified a.ts', 'deleted b.ts', 'added later.ts'];
+    // Twice: the first call builds the kept index, the second reuses it.
+    for (let call = 0; call < 2; call++) {
+      expect(byPath(await sinceSnapshot(tree)).map((c) => `${c.kind} ${c.path}`)).toEqual(expected);
+    }
     expect(indexBytes()).toEqual(indexBefore);
     expect(status()).toBe(statusBefore);
-    expect(left).toEqual([]);
+
+    // The only thing left is the cache folder, and dispose removes it too.
+    expect(readdirSync(cacheParent)).toHaveLength(1);
+    await cache.dispose();
+    expect(readdirSync(cacheParent)).toEqual([]);
   });
 
   it('rejects anything that is not a full object id, and cleans up when git fails', async () => {
@@ -239,9 +248,114 @@ describe('GitChangeProvider against a snapshot', () => {
 
     await expect(sinceSnapshot('--output=x')).rejects.toThrow(/Not a git tree id/);
     await expect(sinceSnapshot('HEAD')).rejects.toThrow(/Not a git tree id/);
-    // Well formed but not in the repository: git fails inside the temporary index,
-    // which must still be removed.
-    const left = await leftInTemp(() => expect(sinceSnapshot('0'.repeat(40))).rejects.toThrow());
-    expect(left).toEqual([]);
+    // Well formed but not in the repository: git fails in the kept index and again in the
+    // one-shot fallback, so git's error reaches the caller, and both are cleaned up.
+    await expect(sinceSnapshot('0'.repeat(40))).rejects.toThrow();
+    await cache.idle();
+    expect(await keptIndexes()).toEqual([]);
+    await cache.dispose();
+    expect(readdirSync(cacheParent)).toEqual([]);
+  });
+
+
+  describe('kept index', () => {
+    /** A file plus a snapshot of it, the starting point of every test below. */
+    const snapshotOf = async (content = 'one\ntwo\n') => {
+      write('a.ts', content);
+      return (await new GitSnapshot(dir).take()).tree;
+    };
+    const lineTwoEdited = [{ path: 'a.ts', kind: 'modified', ranges: [{ start: 2, end: 2 }] }];
+
+    it('reuses the index: the second call skips read-tree, and later edits are seen', async () => {
+      const tree = await snapshotOf();
+      write('a.ts', 'one\nTWO\n');
+
+      const first = await sinceSnapshot(tree);
+      const second = await sinceSnapshot(tree);
+      expect(first).toEqual(lineTwoEdited);
+      expect(second).toEqual(first);
+
+      write('a.ts', 'ONE\nTWO\n');
+      write('b.ts', 'new\n');
+      expect(byPath(await sinceSnapshot(tree))).toEqual([
+        { path: 'a.ts', kind: 'modified', ranges: [{ start: 1, end: 2 }] },
+        { path: 'b.ts', kind: 'added', ranges: [{ start: 1, end: 1 }] },
+      ]);
+      // Filled once, refreshed on every call.
+      expect(callsOf('read-tree')).toBe(1);
+      expect(callsOf('update-index')).toBe(3);
+      expect(await keptIndexes()).toHaveLength(1);
+    });
+
+    it('serves two calls at the same moment from one index', async () => {
+      const tree = await snapshotOf();
+      write('a.ts', 'one\nTWO\n');
+
+      const results = await Promise.all([sinceSnapshot(tree), sinceSnapshot(tree)]);
+
+      expect(results).toEqual([lineTwoEdited, lineTwoEdited]);
+      expect(callsOf('read-tree')).toBe(1);
+      expect(await keptIndexes()).toHaveLength(1);
+    });
+
+    it('keeps only the most recent trees and deletes the others', async () => {
+      cache = newCache(1);
+      const older = await snapshotOf('old\n');
+      const newer = await snapshotOf('new\n');
+
+      expect(await sinceSnapshot(older)).toEqual([{ path: 'a.ts', kind: 'modified', ranges: [{ start: 1, end: 1 }] }]);
+      const [olderFolder] = await keptIndexes();
+      expect(await sinceSnapshot(newer)).toEqual([]);
+      await cache.idle();
+
+      // Only the newer tree's index is left; the older one was deleted.
+      const kept = await keptIndexes();
+      expect(kept).toHaveLength(1);
+      expect(kept).not.toContain(olderFolder);
+      // Asking for the older tree again works; its index is simply built again.
+      expect(await sinceSnapshot(older)).toHaveLength(1);
+      expect(callsOf('read-tree')).toBe(3);
+    });
+
+    it('falls back to a fresh index when the kept one is corrupt or locked', async () => {
+      write('same.ts', 'never edited\n'); // in the snapshot and unchanged since
+      const tree = await snapshotOf();
+      write('a.ts', 'one\nTWO\n');
+      /** A file inside the folder of the (only) kept index. */
+      const keptFile = async (name: string) =>
+        path.join((await cache.folderPath()) ?? '', (await keptIndexes())[0], name);
+
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      // Corrupt the kept index: the call still gives the right answer, and the bad entry
+      // is dropped (the next call builds a new one).
+      writeFileSync(await keptFile('index'), 'not an index');
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      await cache.idle();
+      expect(await keptIndexes()).toEqual([]);
+
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      // A lock file left behind (as after a crashed git). It only bites when git has to
+      // write the index: here an unchanged file's timestamp moves, so the refresh must
+      // store the new timestamp, cannot take the lock, and fails. Same outcome.
+      writeFileSync(await keptFile('index.lock'), '');
+      const minuteAgo = new Date(Date.now() - 60_000);
+      utimesSync(path.join(dir, 'same.ts'), minuteAgo, minuteAgo);
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      await cache.idle();
+      expect(await keptIndexes()).toEqual([]);
+    });
+
+    it('after dispose, removes its folder and keeps answering without keeping anything', async () => {
+      const tree = await snapshotOf();
+      write('a.ts', 'one\nTWO\n');
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      expect(readdirSync(cacheParent)).toHaveLength(1);
+
+      await cache.dispose();
+      expect(readdirSync(cacheParent)).toEqual([]);
+
+      expect(await sinceSnapshot(tree)).toEqual(lineTwoEdited);
+      expect(readdirSync(cacheParent)).toEqual([]);
+    });
   });
 });
