@@ -28,6 +28,25 @@ export interface TempIndex {
   git(cwd: string, args: string[]): Promise<string>;
 }
 
+/** Runs git; the same shape as runGit, so tests can pass a recording wrapper instead. */
+export type GitRunner = typeof runGit;
+
+/**
+ * Describe the private index file at `indexPath`: the environment that points git at it,
+ * and a git runner that always uses that environment and TEMP_INDEX_CONFIG.
+ * @param run what actually starts git; runGit unless a test wants to watch the calls.
+ */
+export function tempIndexAt(indexPath: string, run: GitRunner = runGit): TempIndex {
+  // Every git call made through `git` below sees this variable, so they all read and
+  // write this index instead of .git/index.
+  const env = { GIT_INDEX_FILE: indexPath };
+  return {
+    path: indexPath,
+    env,
+    git: (cwd, args) => run(cwd, [...TEMP_INDEX_CONFIG, ...args], { env }),
+  };
+}
+
 /**
  * Give `fn` a private, empty git index and delete it afterwards, also when `fn` fails.
  *
@@ -35,22 +54,19 @@ export interface TempIndex {
  * git calls made through `index.git`: GIT_INDEX_FILE redirects every index access to
  * our file. This is how Vibe Review can build snapshots and diff against them without
  * disturbing what the user has staged.
+ *
+ * @param parentDir where the temporary folder is made; the system temp folder by default.
  */
-export async function withTempIndex<T>(fn: (index: TempIndex) => Promise<T>): Promise<T> {
+export async function withTempIndex<T>(
+  fn: (index: TempIndex) => Promise<T>,
+  parentDir: string = tmpdir(),
+): Promise<T> {
   // A fresh folder per call: git also creates "<index>.lock" next to the index file,
   // and deleting the whole folder afterwards cleans up both.
-  const tempDir = await fs.mkdtemp(path.join(tmpdir(), TEMP_INDEX_DIR_PREFIX));
-  const indexPath = path.join(tempDir, 'index');
-  // Every git call made through `git` below sees this variable, so they all read and
-  // write the temporary index instead of .git/index.
-  const env = { GIT_INDEX_FILE: indexPath };
+  const tempDir = await fs.mkdtemp(path.join(parentDir, TEMP_INDEX_DIR_PREFIX));
 
   try {
-    return await fn({
-      path: indexPath,
-      env,
-      git: (cwd, args) => runGit(cwd, [...TEMP_INDEX_CONFIG, ...args], { env }),
-    });
+    return await fn(tempIndexAt(path.join(tempDir, 'index')));
   } finally {
     // Always clean up, also when git failed halfway. maxRetries helps on Windows,
     // where a file can stay locked for a moment after the git process exits.

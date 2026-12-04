@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import type { Baseline, ChangeSet, FileChange } from '../core/types';
 import { runGit } from '../workspace/git';
 import { parseUnifiedDiff } from './parseUnifiedDiff';
-import { type TempIndex, withTempIndex } from './tempIndex';
+import { SnapshotIndexCache, snapshotIndexCache } from './SnapshotIndexCache';
+import type { TempIndex } from './tempIndex';
 
 /** A full git object id: 40 hex digits (SHA-1) or 64 (SHA-256). */
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -18,10 +19,14 @@ export class GitChangeProvider {
   /**
    * @param root the workspace folder; all returned paths are relative to it.
    * @param baseline what to compare with; HEAD when left out.
+   * @param indexCache where private snapshot indexes are kept between calls; the shared
+   *   one by default (callers make a new provider per question, so it cannot live here).
+   *   Tests pass their own.
    */
   constructor(
     private readonly root: string,
     private readonly baseline: Baseline = { kind: 'head' },
+    private readonly indexCache: SnapshotIndexCache = snapshotIndexCache,
   ) {}
 
   async getChanges(): Promise<ChangeSet> {
@@ -53,20 +58,11 @@ export class GitChangeProvider {
       throw new Error(`Not a git tree id: ${tree}`);
     }
 
-    return withTempIndex(async (index) => {
-      // Fill the private index with every file of the snapshot. read-tree always loads the
-      // whole tree, wherever it runs, so the workspace folder works as the place to run it.
-      await index.git(this.root, ['read-tree', tree]);
-
-      // read-tree leaves every entry without file timestamps, so git cannot tell which
-      // files are untouched and treats them all as maybe-changed. Refreshing once records
-      // the timestamps of files whose content still matches (it only hashes them; nothing
-      // is written to the object store). Measured on a 3000-file repository: diff + list
-      // took 1.9-7.8 s without this step and 0.7-2.0 s with it, because the diff otherwise
-      // unpacks every snapshot file to compare it line by line. -q: files that do differ
-      // are expected here, so they must not make the command fail.
-      await index.git(this.root, ['update-index', '-q', '--refresh']);
-
+    // The cache hands over a private index that already describes the snapshot and was
+    // just refreshed against the files on disk: `git read-tree <tree>` the first time,
+    // then `git update-index -q --refresh` on every call (see SnapshotIndexCache for why
+    // the refresh matters and what keeping the index between calls saves).
+    return this.indexCache.withSnapshotIndex(this.root, tree, async (index) => {
       // Both questions only read the private index, so they can run side by side.
       const [edited, added] = await Promise.all([
         this.readEditsSinceTree(index, tree),
