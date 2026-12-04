@@ -106,11 +106,11 @@ Project is open source, so contributor conventions exist from day one:
 - **Ask the agent.** An *Ask* button on a highlighted change opens a small chat beside the code, filled with the file, the changed lines and the prompt that caused them. It runs `claude -p` on the agent's own session (resumed and forked, so the live session is untouched), so the answer comes from the agent that knows why. Answers are saved next to the change.
 
 ### Steps
-11. **Baselines from git snapshots** (no agent yet).
+11. **Baselines from git snapshots** (no agent yet). *Done.*
     - 11a. `GitSnapshot`: write the working tree to a tree object through a temporary index, keep it under a private ref, list and prune old ones. Unit tests on a temporary repo. *Check: your index and `git status` are unchanged after a snapshot.*
     - 11b. `GitChangeProvider` diffs against any baseline (a commit or a snapshot tree), not only `HEAD`.
     - 11c. A *Compare with* menu in the toolbar: `HEAD`, *session start*, *last prompt*, plus a command to take a snapshot by hand. *Check: take a snapshot, edit, see only the new edit.*
-12. **Local bridge**: HTTP server on `127.0.0.1` with token auth, start and stop with the extension, port file. *Check: `curl` a health endpoint.*
+12. **Local bridge**: HTTP server on `127.0.0.1` with token auth, start and stop with the extension, port file. *Check: `curl` a health endpoint.* *Built; your `curl` check is still open.*
 13. **Claude Code adapter** (`src/agents/claude/`).
     - 13a. Hook script + *Connect Claude Code* command that writes the hooks (shows the diff, asks first).
     - 13b. Events wired in: prompt boundaries move the *last prompt* baseline, the session id is stored, `PostToolUse` lights up the file being edited.

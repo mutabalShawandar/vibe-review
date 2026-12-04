@@ -54,6 +54,10 @@
       {
         "command": "vibeReview.buildGraph",
         "title": "Vibe Review: Build Graph (debug)"
+      },
+      {
+        "command": "vibeReview.showBridgeInfo",
+        "title": "Vibe Review: Show Bridge Info (debug)"
       }
     ],
     "configuration": {
@@ -62,7 +66,7 @@
         "vibeReview.debugCommands": {
           "type": "boolean",
           "default": false,
-          "description": "Show the debug commands (Log Changes, Analyze Active File, Build Graph) in the Command Palette. Meant for people working on Vibe Review itself."
+          "description": "Show the debug commands (Log Changes, Analyze Active File, Build Graph, Show Bridge Info) in the Command Palette. Meant for people working on Vibe Review itself."
         }
       }
     },
@@ -78,6 +82,10 @@
         },
         {
           "command": "vibeReview.buildGraph",
+          "when": "config.vibeReview.debugCommands"
+        },
+        {
+          "command": "vibeReview.showBridgeInfo",
           "when": "config.vibeReview.debugCommands"
         }
       ]

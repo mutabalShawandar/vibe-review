@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { BridgeServer } from './bridge/BridgeServer';
 import { GitChangeProvider } from './changes/GitChangeProvider';
 import { snapshotIndexCache } from './changes/SnapshotIndexCache';
 import { sweepTempFolders } from './changes/tempFolderSweep';
@@ -14,6 +15,9 @@ import { ParserLoader } from './parser/ParserLoader';
 import { NodeResolveContext } from './workspace/NodeResolveContext';
 import { BaselineService } from './workspace/BaselineService';
 import { GraphService } from './workspace/GraphService';
+
+/** The local bridge of this window (see src/bridge/BridgeServer.ts); stopped in deactivate. */
+let bridge: BridgeServer | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   // The "Vibe Review" tab in the Output panel; we log what the extension finds there.
@@ -37,6 +41,27 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Scans the workspace and builds graphs; its cache is shared by the panel and the debug commands.
   const graphService = new GraphService(registry, parser, createFrameworkRegistry(), baselines);
+
+  // The local bridge: a small HTTP server on 127.0.0.1 that tools on this machine (Claude Code
+  // hook scripts, later an MCP client) talk to. One per window, for the first workspace folder,
+  // like everything else here. Its port and token go to a discovery file in globalStorage
+  // (`bridges/<folder id>.json`), where the tools find them. Started in the background: a
+  // failure is logged and must never break activation.
+  const bridgeFolder = vscode.workspace.workspaceFolders?.[0];
+  if (bridgeFolder) {
+    const started = new BridgeServer({
+      folder: bridgeFolder.uri.fsPath,
+      version: String(context.extension.packageJSON.version ?? 'unknown'),
+      discoveryDir: path.join(context.globalStorageUri.fsPath, 'bridges'),
+      onError: (error) =>
+        output.appendLine(`Bridge: a request failed: ${error instanceof Error ? error.stack : error}`),
+    });
+    bridge = started;
+    started.start().then(
+      (info) => output.appendLine(`Bridge listening on 127.0.0.1:${info.port}`),
+      (error) => output.appendLine(`Bridge could not start: ${error instanceof Error ? error.message : error}`),
+    );
+  }
 
   // Notices file changes from any tool; the panel and the status bar both listen to it.
   const watcher = new ChangeWatcher();
@@ -178,6 +203,29 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
+    // Debug command: how to reach this window's bridge by hand. It prints the token too; that
+    // is fine, the output channel is only shown on the user's own machine, and anyone who can
+    // read it can read the discovery file (in their own profile) anyway.
+    vscode.commands.registerCommand('vibeReview.showBridgeInfo', () => {
+      output.show(true);
+      const info = bridge?.info;
+      if (!info) {
+        output.appendLine(
+          bridge ? 'Bridge: not running (still starting, or it failed: see the messages above).' : 'Bridge: not running; open a folder first.',
+        );
+        return;
+      }
+      // Windows PowerShell 5 has a `curl` alias for Invoke-WebRequest; curl.exe is the real one.
+      const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      output.appendLine('--- Vibe Review bridge ---');
+      output.appendLine(`Folder:         ${info.folder}`);
+      output.appendLine(`Port:           ${info.port} (on 127.0.0.1 only)`);
+      output.appendLine(`Started:        ${info.startedAt}`);
+      output.appendLine(`Discovery file: ${info.discoveryFile ?? '(none)'}`);
+      output.appendLine('Health check (paste into a terminal):');
+      output.appendLine(`  ${curl} -s -H "Authorization: Bearer ${info.token}" http://127.0.0.1:${info.port}/health`);
+    }),
+
     // Temporary step 6 command: runs the whole pipeline on the workspace and shows the
     // diagram data (what the webview will receive) as JSON, so it can be checked by eye.
     vscode.commands.registerCommand('vibeReview.buildGraph', async () => {
@@ -254,8 +302,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
 /**
  * Called when VS Code shuts the extension down. Deletes the kept snapshot indexes (see
- * SnapshotIndexCache); VS Code waits for the returned promise for a short while.
+ * SnapshotIndexCache), stops the bridge and deletes its discovery file if it is still ours.
+ * VS Code waits for the returned promise for a short while. Neither step rejects.
  */
-export function deactivate(): Promise<void> {
-  return snapshotIndexCache.dispose();
+export async function deactivate(): Promise<void> {
+  await Promise.all([snapshotIndexCache.dispose(), bridge?.dispose()]);
+  bridge = undefined;
 }

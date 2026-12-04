@@ -12,6 +12,9 @@ Changes are listed under the day they landed, newest first. There is no tagged r
 - A *Compare with* menu in the toolbar chooses what counts as changed: the last commit (HEAD, as before), the session start (the files as they were when you first opened the panel in this window), or a snapshot you took. The graph, the status bar and *Log Changes* all use the same choice, and it is remembered per workspace. The status bar says what it compares with when it is not the last commit, e.g. `Vibe Review: 3 changed since snapshot 14:32`. The menu is hidden in a folder that is not a git repository.
 - **Vibe Review: Take Snapshot** (also *Take snapshot now* in the menu) saves the files as they are and shows only what changes from there. Snapshots are kept in git under a private ref (`refs/vibe-review/snapshots/`) without touching your staging area, branches, stash or files. The newest 20 are kept, plus the 3 newest session starts, so reloading the window never pushes out a snapshot you took.
 
+#### Changed
+- For developers: each window now runs a local bridge, a small HTTP server on `127.0.0.1` with a random port and token, that Claude Code hooks and the MCP endpoint will use in coming steps. Tools find it through a file in the extension's storage. Nothing user-visible yet; *Show Bridge Info (debug)* prints how to reach it. See *Local bridge* in CONTRIBUTING.md.
+
 #### Fixed
 - Temporary index folders (`vibe-review-index-*` in the system temp folder) left behind by a crashed VS Code are deleted the next time the extension starts. The folder name now holds the id of the process that made it, so a running window's folders are never touched.
 

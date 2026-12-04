@@ -41,9 +41,20 @@ Alternatively press **F5** in this repository (the "Run Extension" launch config
 | `npm test` | Run all tests |
 | `npm run typecheck` | Type-check the extension and the webview |
 
-The three debug commands (*Log Changes*, *Analyze Active File*, *Build Graph*) are hidden from the Command Palette. To see them while developing, turn on the setting `vibeReview.debugCommands` in the development window.
+The debug commands (*Log Changes*, *Analyze Active File*, *Build Graph*, *Show Bridge Info*) are hidden from the Command Palette. To see them while developing, turn on the setting `vibeReview.debugCommands` in the development window.
 
 Snapshots (*Take Snapshot*, the session start) are git commits under `refs/vibe-review/snapshots/`. To look at them: `git for-each-ref refs/vibe-review/`; to delete them all: `git for-each-ref --format="%(refname)" refs/vibe-review/ | xargs -n1 git update-ref -d`. What each window compares with lives in `src/workspace/BaselineService.ts`; the graph, the status bar and *Log Changes* all ask it.
+
+### Local bridge
+
+Each window runs a small HTTP server, the *bridge*, that tools on the same machine talk to: Claude Code hook scripts will send events to it, and the MCP endpoint will live on it. The code is in `src/bridge/` (`BridgeServer.ts`, `discovery.ts`); other parts add endpoints with `bridge.route(method, path, handler)`.
+
+- It listens on `127.0.0.1` only, on a port the OS picks, with a new random token on every start. Every request needs `Authorization: Bearer <token>` (401 otherwise).
+- Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or that carry any other `Origin`, get 403. This stops web pages from reaching it through the browser (DNS rebinding).
+- JSON in and out, bodies up to 1 MB, a 10 s limit to send a request. Errors are `{ "error": "..." }` without stack traces.
+- Tools find a window's bridge through a discovery file, `<globalStorage>/bridges/<id>.json` with `{ port, token, pid, folder, startedAt }`. `<id>` is the first 16 hex characters of the sha256 of the workspace folder path, normalised by `normaliseFolderPath` (on Windows forward slashes and all lower case, since Windows paths ignore case; on Linux and macOS the case is kept; no trailing slash). If two windows open the same folder, the last one to start owns the file.
+
+To try it, run **Vibe Review: Show Bridge Info (debug)**: it prints the port, the discovery file and a `curl` line for `GET /health` to the *Vibe Review* output channel. The line contains the token, so don't paste it anywhere public.
 
 ## How the code is organized
 
@@ -56,6 +67,7 @@ src/
   parser/        Loads tree-sitter grammars (WASM).
   workspace/     Scans the workspace, caches analysis, watches for file changes.
   ui/            The VS Code side of the panel: webview host, messages, status bar, editor marks.
+  bridge/        The local HTTP bridge that hook scripts and the MCP endpoint use.
   extension.ts   Activation and commands.
 webview/src/     The React app (React Flow for drawing, elkjs for layout). Knows nothing about languages.
 test/            Unit tests with fixtures in test/fixtures/<language>/.
