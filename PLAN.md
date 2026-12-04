@@ -7,9 +7,9 @@ AI-generated ("vibe coded") changes land fast and reviewers don't know where to 
 The ultimate goal: an extension that runs next to Claude Code (or any coding agent) and makes vibe coding a **visual process**. While an agent edits the project, the reviewer watches the change appear as a live class-diagram-like graph and always knows where to start reviewing.
 
 What this means for the design:
-- **Agent-agnostic by construction.** Changes come from the git working tree, so any tool that writes files works. Agent-specific features are optional layers on top, never required.
+- **Works with any agent, knows the one you use.** Changes still come from git, so any tool that writes files works. On top, an agent connection (Claude Code first, through hooks and MCP) tells us which prompt caused which change, what the agent is touching right now, and why. See *Phase 2*.
 - **Live is the point.** Step 8 (live refresh) is core, not polish: the graph must update as files change, without losing the reviewer's place (selected card, "reviewed" marks, zoom).
-- **Ideas for after v1, not committed to:** highlight the files the agent is touching right now; show only "changes since the last prompt" (a checkpoint baseline instead of HEAD); an integration with Claude Code (hooks or its IDE connection) to learn which files were edited; sending a review comment on a symbol back to the agent as a prompt.
+- **Clear at first sight.** The code analysis decides what exists (files, symbols, links); an AI decides how to tell it (groups, colors, order, what to fold). A reviewer should understand what happened from the first look, and ask the agent about any change.
 
 ## Working rule
 Every step below is small, runnable, and reviewed before the next one starts.
@@ -79,6 +79,50 @@ Project is open source, so contributor conventions exist from day one:
 8. **Live refresh**: file watcher + debounce + analysis cache (by mtime). *Done, with follow mode, an editing indicator and placeholders for new files.*
 9. **Python strategy** (imports, relative imports, classes/functions, FastAPI router hints). Proves the pattern with a second stack.
 10. **Polish/docs**: "how to add a language" guide, README, packaging with vsce.
+
+## Phase 2: agent-aware, AI-shaped review
+
+**Goal.** The diagram stops being a raw dependency graph that the reviewer has to decode. It becomes a short visual story of what the agent did for each prompt: named, colored groups in reading order, with mechanical edits folded away and an *Ask* button on every change that goes back to the agent that made it.
+
+**Scope for now:** Claude Code and MCP only. Codex, Copilot and others come later through the same MCP server. No research step: unknowns are checked inside the step that needs them.
+
+### Principles
+- **Git stays the source of truth for changes.** Baselines per prompt are git snapshots, so nothing new has to be trusted.
+- **The code decides what exists, the AI decides how to tell it.** The AI returns a structured *review plan*, never a drawing. The extension checks the plan against the real graph before using it: unknown files or links are rejected, and every changed file must land in a group. A missing or invalid plan falls back to today's views.
+- **The agent adds meaning, never facts.** What an agent reports (intent, notes) is shown as the agent's words, next to what git and the analysis say.
+- **Everything agent-specific is an adapter** (`src/agents/<agent>/`), the same plug-in idea as languages and frameworks.
+
+### Pieces
+- **Git snapshots.** At a prompt boundary, the working tree (with untracked files, minus ignored ones) is written to a git tree through a temporary index (`GIT_INDEX_FILE`), so the user's index, branches and stash are never touched. The tree is kept under a private ref (`refs/vibe-review/...`) so git does not garbage-collect it. Baselines: `HEAD` (today), *session start*, *last prompt*.
+- **Local bridge.** The extension runs one small HTTP server on `127.0.0.1` (random port, random token, written to a file in the extension's storage). It serves the MCP endpoint and receives hook events.
+- **Claude Code hooks.** A command *Vibe Review: Connect Claude Code* adds hooks to the project's `.claude/settings.local.json` (after showing the user what it writes). A tiny hook script forwards each event to the bridge:
+  - `SessionStart`: remember the session id, take the *session start* snapshot.
+  - `UserPromptSubmit`: take the *last prompt* snapshot, remember the prompt text.
+  - `PostToolUse` (Edit, Write, MultiEdit): mark the file as "agent is editing" right away (before the file watcher notices).
+  - `Stop`: the prompt is finished; ask for a review plan.
+- **MCP server.** Registered for Claude Code (`.mcp.json` or `claude mcp add`). First tools: `get_review_state` (baseline, changed files, current plan), `annotate_change(file, lines, note)` (the agent explains a change), `submit_review_plan(plan)` (the agent itself can hand in the plan).
+- **Review plan** (`core/ReviewPlan.ts`): groups `{ id, title, summary, color, files, kind: feature | mechanical | config | test }`, a story order of groups, per-file one-line notes, emphasized links, risk marks `{ file, symbol?, reason }`. Pure types plus a pure validator, tested without any AI.
+- **Story view** (`webview/src/views/storyView.ts`): a new `ViewRenderer`. One colored frame per group in story order, mechanical groups folded into one card ("+20 renames"), links outside the story faded, risk marks on cards, the group summary as the frame's caption.
+- **Ask the agent.** An *Ask* button on a highlighted change opens a small chat beside the code, filled with the file, the changed lines and the prompt that caused them. It runs `claude -p` on the agent's own session (resumed and forked, so the live session is untouched), so the answer comes from the agent that knows why. Answers are saved next to the change.
+
+### Steps
+11. **Baselines from git snapshots** (no agent yet).
+    - 11a. `GitSnapshot`: write the working tree to a tree object through a temporary index, keep it under a private ref, list and prune old ones. Unit tests on a temporary repo. *Check: your index and `git status` are unchanged after a snapshot.*
+    - 11b. `GitChangeProvider` diffs against any baseline (a commit or a snapshot tree), not only `HEAD`.
+    - 11c. A *Compare with* menu in the toolbar: `HEAD`, *session start*, *last prompt*, plus a command to take a snapshot by hand. *Check: take a snapshot, edit, see only the new edit.*
+12. **Local bridge**: HTTP server on `127.0.0.1` with token auth, start and stop with the extension, port file. *Check: `curl` a health endpoint.*
+13. **Claude Code adapter** (`src/agents/claude/`).
+    - 13a. Hook script + *Connect Claude Code* command that writes the hooks (shows the diff, asks first).
+    - 13b. Events wired in: prompt boundaries move the *last prompt* baseline, the session id is stored, `PostToolUse` lights up the file being edited.
+    - 13c. A prompt timeline in the sidebar: one row per prompt (its text, files changed); click one to see only that prompt's changes. *Check: run two prompts in Claude Code, switch between them.*
+14. **MCP server** on the bridge, registered for Claude Code: `get_review_state`, `annotate_change`. Agent notes show on the cards. *Check: ask Claude to explain a change through the tool, see the note appear.*
+15. **Review plan**: types + validator in core, with hand-written plans as test fixtures (one taken from a real messy diff). No UI.
+16. **Story view**: draw a valid plan (colored groups, story order, folded mechanical groups, faded side links, risk marks). Shown with a hand-written plan first. *Check: you judge whether it is clearer than today's view; we iterate here until it is.*
+17. **AI writes the plan.**
+    - 17a. On `Stop`, run `claude -p` headless with the raw graph, the diff and the prompt, asking for JSON in the plan format; validate, then show it. Falls back to today's view on any failure.
+    - 17b. `submit_review_plan` MCP tool, so the agent can hand in the plan itself; compare the two routes and keep the better one as the default.
+18. **Ask the agent**: the *Ask* button and side chat, resuming and forking the agent's session; answers saved per change.
+19. **Later**: Codex, Copilot and others through the MCP server; symbols and links from VS Code's language servers so languages need no code; an AI-inferred project profile (routes, roles) so frameworks need no code.
 
 ## Two views: changes and full system
 The diagram has a toggle between two scopes (`GraphScope` in `core/types.ts`):
