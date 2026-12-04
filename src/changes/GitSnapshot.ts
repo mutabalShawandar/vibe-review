@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { runGit } from '../workspace/git';
+import { type TempIndex, withTempIndex } from './tempIndex';
 
 /** One saved copy of the working tree. */
 export interface Snapshot {
@@ -37,15 +37,6 @@ const IDENTITY_ENV: Record<string, string> = {
   GIT_COMMITTER_NAME: 'Vibe Review',
   GIT_COMMITTER_EMAIL: 'vibe-review@localhost',
 };
-
-/**
- * Settings for every git call that writes the temporary index. With split index on
- * (`core.splitIndex`), git writes an index in two parts and puts the shared part,
- * `sharedindex.<sha>`, in the real .git folder, so each snapshot would leave a new file
- * there. Turning it off makes git write the temporary index whole, inside our temp
- * folder. Reading a copied split index still works: git finds its shared part in .git.
- */
-const TEMP_INDEX_CONFIG = ['-c', 'core.splitIndex=false'];
 
 /**
  * Saves the working tree of a repository into git's object store, without touching
@@ -172,16 +163,11 @@ export class GitSnapshot {
    * return the tree's id. The user's own index is only ever read (copied), never written.
    */
   private async writeWorkingTree(top: string): Promise<string> {
-    // A fresh folder per snapshot: git also creates "<index>.lock" next to the index file,
-    // and deleting the whole folder afterwards cleans up both.
-    const tempDir = await fs.mkdtemp(path.join(tmpdir(), 'vibe-review-index-'));
-    const tempIndex = path.join(tempDir, 'index');
-    // Every git call below sees this variable, so they all read and write the temporary
-    // index instead of .git/index.
-    const env = { GIT_INDEX_FILE: tempIndex };
-
-    try {
-      await this.seedIndex(top, tempIndex, env);
+    // withTempIndex (see tempIndex.ts) makes a private index file in a fresh temp folder,
+    // points every `index.git` call at it with GIT_INDEX_FILE (and core.splitIndex=false),
+    // and deletes the folder afterwards, also when git fails halfway.
+    return withTempIndex(async (index) => {
+      await this.seedIndex(top, index);
 
       // -A: add new files, record edits, and drop files deleted from disk. Untracked
       // files listed in .gitignore (and .git/info/exclude, core.excludesFile) are skipped,
@@ -192,15 +178,11 @@ export class GitSnapshot {
       // Known limitation: an embedded git repository with no commits inside the workspace
       // (a folder with its own .git but nothing committed) makes `git add -A` fail, so the
       // whole snapshot fails. The user's state is still untouched in that case: only the
-      // temporary index was being written, and it is removed below.
-      await runGit(top, [...TEMP_INDEX_CONFIG, 'add', '-A', '--', '.'], { env });
+      // temporary index was being written, and withTempIndex removes it.
+      await index.git(top, ['add', '-A', '--', '.']);
 
-      return (await runGit(top, [...TEMP_INDEX_CONFIG, 'write-tree'], { env })).trim();
-    } finally {
-      // Always clean up, also when git failed halfway. maxRetries helps on Windows,
-      // where a file can stay locked for a moment after the git process exits.
-      await fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
-    }
+      return (await index.git(top, ['write-tree'])).trim();
+    });
   }
 
   /**
@@ -210,11 +192,11 @@ export class GitSnapshot {
    * Staged-but-different content in the copy does not matter: `git add -A` replaces
    * every entry with what is on disk.
    */
-  private async seedIndex(top: string, tempIndex: string, env: Record<string, string>): Promise<void> {
+  private async seedIndex(top: string, index: TempIndex): Promise<void> {
     // --git-path resolves worktrees and unusual layouts; the answer may be relative to `top`.
     const realIndex = path.resolve(top, (await runGit(top, ['rev-parse', '--git-path', 'index'])).trim());
     try {
-      await fs.copyFile(realIndex, tempIndex);
+      await fs.copyFile(realIndex, index.path);
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -226,7 +208,7 @@ export class GitSnapshot {
     // index from the last commit if there is one; otherwise leave it absent, and
     // `git add -A` creates it from nothing.
     if (await this.headCommit(top)) {
-      await runGit(top, [...TEMP_INDEX_CONFIG, 'read-tree', 'HEAD'], { env });
+      await index.git(top, ['read-tree', 'HEAD']);
     }
   }
 

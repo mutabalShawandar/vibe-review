@@ -151,6 +151,14 @@ export interface FileChange {
 /** Everything git reports as changed right now. Produced in step 3. */
 export type ChangeSet = FileChange[];
 
+/**
+ * What the working tree is compared with to decide what "changed" means:
+ *   head - the last commit (plus files git does not track yet). The default.
+ *   tree - a saved copy of the working tree, by its git tree id (`Snapshot.tree`), so
+ *          only what changed since that moment counts, e.g. since the agent's last prompt.
+ */
+export type Baseline = { kind: 'head' } | { kind: 'tree'; tree: string };
+
 // --- Output of GraphBuilder: the only thing the webview receives -------------------
 
 /**
