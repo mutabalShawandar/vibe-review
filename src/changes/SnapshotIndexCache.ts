@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { runGit } from '../workspace/git';
-import { type GitRunner, TEMP_INDEX_DIR_PREFIX, type TempIndex, tempIndexAt, withTempIndex } from './tempIndex';
+import { type GitRunner, type TempIndex, tempIndexAt, tempIndexDirPrefix, withTempIndex } from './tempIndex';
 
 /** Settings for a cache. All optional; the defaults are what the extension uses. */
 export interface SnapshotIndexCacheOptions {
@@ -242,7 +242,7 @@ export class SnapshotIndexCache {
   /** The cache folder, made on first use. A failure is not remembered either. */
   private cacheFolder(): Promise<string> {
     if (!this.folder) {
-      const made = fs.mkdtemp(path.join(this.parentDir, TEMP_INDEX_DIR_PREFIX));
+      const made = fs.mkdtemp(path.join(this.parentDir, tempIndexDirPrefix()));
       this.folder = made;
       made.catch(() => {
         if (this.folder === made) {

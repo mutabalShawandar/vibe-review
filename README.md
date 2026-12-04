@@ -30,6 +30,7 @@ Hovering the marked code shows what the symbol uses and what uses it. Each name 
 - **Click to read the code.** Clicking a symbol opens the file beside the graph on the first changed line, with the symbol, the changed lines and the exact words that depend on it marked, each with a short label.
 - **Live.** The graph refreshes when files change on disk. A file being written shows an "editing" indicator, a file that isn't in the diagram yet gets a placeholder card, and the view follows the edits. You can switch the follow to fit-all or off, and moving the view yourself pauses it until you press *Resume follow*.
 - **Big files stay readable.** A large changed file shows only the symbols that changed. *Full view* opens everything.
+- **Compare with a snapshot.** By default the diagram shows what changed since the last commit. *Compare with* in the toolbar can show only what changed since you opened the panel, or since a snapshot you took (**Vibe Review: Take Snapshot**). Snapshots are kept in git under a private ref; your staging area, branches, stash and files are never touched. They are invisible to `git status`, plain `git log` and normal pushes, but `git log --all` (and tools that list every ref) show them as "Vibe Review" commits; to remove them all, run `git for-each-ref --format="%(refname)" refs/vibe-review/ | xargs -n1 git update-ref -d`.
 
 ### What the colors mean
 
@@ -95,6 +96,7 @@ npm run host -- "path/to/the/project/you/want/to/review"
 - **Click to read the code.** Clicking a symbol opens its file beside the graph on the first changed line. The symbol is purple, changed lines are green, and the exact words that depend on it are marked with a short label. Hover the marked code and click a name to jump along the route.
 - **Let it follow the agent.** While files are written, their cards glow with an *editing* chip, a file that is not in the diagram yet gets a placeholder card, and the view moves along. Panning or zooming yourself pauses this; **Resume follow** takes you to the file being edited, or the last one that was.
 - **The toolbar.** *Changes* shows what changed and its neighbors, *Full system* shows every file, grouped into one box per folder (a folder with a changed file starts open; click a box to open or close it). *Full view* opens every card (big changed files are collapsed to what changed). *Follow* chooses how the view follows edits: zoom to the edited file, fit all edited files, or off.
+- **Choose what counts as changed.** *Compare with* picks the starting point: *Last commit (HEAD)* (the default), *Session start* (the files as they were when you first opened the panel in this window), or a snapshot. *Take snapshot now* (or the command **Vibe Review: Take Snapshot**) saves the files as they are and shows only what changes from there, e.g. before you give the agent its next task. The status bar then says `N changed since snapshot 14:32`. Vibe Review keeps the newest 20 snapshots (plus the 3 newest session starts) and remembers your choice per workspace.
 
 ### Other ways to run it
 

@@ -159,6 +159,28 @@ export type ChangeSet = FileChange[];
  */
 export type Baseline = { kind: 'head' } | { kind: 'tree'; tree: string };
 
+/** What the working tree is compared with: the last commit, or one saved snapshot (by its id). */
+export type CompareTarget = { kind: 'head' } | { kind: 'snapshot'; id: string };
+
+/** A snapshot as the "Compare with" menu needs it (see GitSnapshot for the full record). */
+export interface SnapshotSummary {
+  id: string;
+  /** Why it was taken: "session start", "manual", later "last prompt". */
+  label: string;
+  /** When it was taken, as an ISO 8601 string. */
+  createdAt: string;
+}
+
+/** Everything the "Compare with" menu shows for one workspace folder. */
+export interface BaselineInfo {
+  /** What the graph compares with right now. */
+  current: CompareTarget;
+  /** The snapshot taken when this window opened the panel, if it was taken and still exists. */
+  sessionId?: string;
+  /** Every snapshot of the repository, newest first (the session one included). */
+  snapshots: SnapshotSummary[];
+}
+
 // --- Output of GraphBuilder: the only thing the webview receives -------------------
 
 /**

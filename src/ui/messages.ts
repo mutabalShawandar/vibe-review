@@ -1,4 +1,8 @@
-import type { GraphModel, GraphScope } from '../core/types';
+import type { BaselineInfo, CompareTarget, GraphModel, GraphScope } from '../core/types';
+
+// The compare-with types live in core (the host's BaselineService uses them too); re-exported
+// here because they are part of the messages.
+export type { BaselineInfo, CompareTarget, SnapshotSummary } from '../core/types';
 
 // The messages the extension and the webview send each other. Both sides import this
 // file, so TypeScript catches a message that one side sends and the other does not expect.
@@ -12,12 +16,21 @@ export type HostMessage =
   // Files written a moment ago (while an edit may still be going on), so the graph can show them as being edited.
   | { type: 'editing'; files: string[] }
   // Walk the route: show this symbol (or file) in the editor, as if it had been clicked in the graph.
-  | { type: 'navigate'; file: string; key?: string; line?: number };
+  | { type: 'navigate'; file: string; key?: string; line?: number }
+  // What the diagram compares with and what else it could compare with, for the "Compare with" menu.
+  // Sent when the page is ready and after every change (a pick, a new snapshot). `null`: not a git
+  // repository, so there is nothing to choose and the menu is hidden.
+  | { type: 'baselines'; baselines: BaselineInfo | null };
 
 /** Webview -> extension. */
 export type WebviewMessage =
   | { type: 'ready' } // the page has loaded and can receive a graph
   | { type: 'setScope'; scope: GraphScope }
+  // Compare with something else (picked in the "Compare with" menu). The host replies with
+  // `baselines` and a new graph.
+  | { type: 'compareWith'; target: CompareTarget }
+  // Save the files as they are now and compare with that from here on ("Take snapshot now").
+  | { type: 'takeSnapshot' }
   // Show a symbol in the editor and mark its route in the code: `file` at `line`..`endLine` (1-based,
   // workspace-relative path), and the symbols connected to it as `highlights`.
   | {

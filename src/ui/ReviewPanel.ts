@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ChangeSet, GraphScope } from '../core/types';
+import type { BaselineService } from '../workspace/BaselineService';
 import type { ChangeWatcher } from '../workspace/ChangeWatcher';
 import type { GraphService } from '../workspace/GraphService';
-import type { CodeHighlight, CodeSite, HostMessage, WebviewMessage } from './messages';
+import type { CodeHighlight, CodeSite, CompareTarget, HostMessage, WebviewMessage } from './messages';
 
 // How the code is marked while a symbol is selected in the graph. The colors match the rows in
 // the graph: blue is what the selected symbol uses, orange is what uses it, green is changed code.
@@ -77,7 +78,12 @@ export class ReviewPanel {
   private static current: ReviewPanel | undefined;
 
   /** Open the panel, or bring the existing one to the front. */
-  static show(context: vscode.ExtensionContext, graphService: GraphService, watcher: ChangeWatcher): void {
+  static show(
+    context: vscode.ExtensionContext,
+    graphService: GraphService,
+    watcher: ChangeWatcher,
+    baselines: BaselineService,
+  ): void {
     if (ReviewPanel.current) {
       ReviewPanel.current.panel.reveal();
       return;
@@ -92,7 +98,7 @@ export class ReviewPanel {
       // The page may only load files from dist/webview.
       localResourceRoots: [webviewRoot],
     });
-    ReviewPanel.current = new ReviewPanel(panel, webviewRoot, graphService, watcher);
+    ReviewPanel.current = new ReviewPanel(panel, webviewRoot, graphService, watcher, baselines);
   }
 
   // Incremented for every load, so a slow older result cannot overwrite a newer one.
@@ -112,6 +118,7 @@ export class ReviewPanel {
     webviewRoot: vscode.Uri,
     private readonly graphService: GraphService,
     watcher: ChangeWatcher,
+    private readonly baselines: BaselineService,
   ) {
     panel.webview.html = this.html(webviewRoot);
 
@@ -121,11 +128,36 @@ export class ReviewPanel {
           void this.openInEditor(message);
           return;
         }
+        if (message.type === 'compareWith') {
+          // The service remembers the pick and fires onDidChange (below), which sends the
+          // menu and a new graph back.
+          void this.chooseBaseline(message.target);
+          return;
+        }
+        if (message.type === 'takeSnapshot') {
+          // The same command as the Command Palette entry, so both behave the same.
+          void vscode.commands.executeCommand('vibeReview.takeSnapshot');
+          return;
+        }
+        if (message.type === 'ready') {
+          void this.postBaselines(); // fills the Compare with menu
+        }
         if (message.type === 'setScope') {
           this.scope = message.scope;
         }
         // "ready" and "setScope" both mean: show me a graph.
         void this.load();
+      }),
+      // Another baseline was picked, a snapshot was taken (here, from the command, or the session
+      // start): update the menu, and rebuild the graph when what it compares with changed.
+      baselines.onDidChange((change) => {
+        if (change.root !== this.root()) {
+          return;
+        }
+        void this.postBaselines();
+        if (change.baselineChanged) {
+          void this.load();
+        }
       }),
       // Files changed on disk (an agent writing, a checkout...): show the new state without being asked.
       watcher.onDidChange(() => this.refresh()),
@@ -154,6 +186,31 @@ export class ReviewPanel {
         this.disposables.forEach((disposable) => disposable.dispose());
       }),
     );
+  }
+
+  /** The workspace folder the panel shows (the first one, as everywhere else). */
+  private root(): string | undefined {
+    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  }
+
+  /** Send the Compare with menu its entries; null hides it (not a git repository, no folder). */
+  private async postBaselines(): Promise<void> {
+    const root = this.root();
+    this.post({ type: 'baselines', baselines: root ? await this.baselines.infoFor(root) : null });
+  }
+
+  private async chooseBaseline(target: CompareTarget): Promise<void> {
+    const root = this.root();
+    if (!root) {
+      return;
+    }
+    try {
+      await this.baselines.choose(root, target.kind === 'head' ? undefined : target.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      void vscode.window.showWarningMessage(`Vibe Review: could not switch what to compare with (${reason}).`);
+      void this.postBaselines(); // put the menu back on what is really in use
+    }
   }
 
   private resolve(file: string): vscode.Uri | undefined {

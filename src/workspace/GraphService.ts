@@ -4,6 +4,7 @@ import type { FrameworkRegistry } from '../core/FrameworkRegistry';
 import type { StrategyRegistry } from '../core/StrategyRegistry';
 import type { ChangeSet, GraphModel, GraphScope } from '../core/types';
 import type { ParserLoader } from '../parser/ParserLoader';
+import type { BaselineService } from './BaselineService';
 import { WorkspaceAnalyzer, type AnalysisResult } from './WorkspaceAnalyzer';
 
 export interface WorkspaceGraph {
@@ -26,6 +27,8 @@ export class GraphService {
     private readonly registry: StrategyRegistry,
     private readonly parser: ParserLoader,
     private readonly frameworks: FrameworkRegistry,
+    // Says what to compare with (HEAD or a snapshot), the same answer the status bar gets.
+    private readonly baselines: BaselineService,
   ) {}
 
   /** Whether a language strategy handles this file, i.e. whether it can ever appear in the diagram. */
@@ -45,7 +48,7 @@ export class GraphService {
     }
 
     const analysis = await analyzer.analyze(onProgress);
-    const changes = await new GitChangeProvider(root).getChanges();
+    const changes = await new GitChangeProvider(root, await this.baselines.baselineFor(root)).getChanges();
     return { graph: buildGraph(analysis.files, changes, scope), changeCount: changes.length, changes, analysis };
   }
 }

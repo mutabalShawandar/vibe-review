@@ -43,12 +43,14 @@ Alternatively press **F5** in this repository (the "Run Extension" launch config
 
 The three debug commands (*Log Changes*, *Analyze Active File*, *Build Graph*) are hidden from the Command Palette. To see them while developing, turn on the setting `vibeReview.debugCommands` in the development window.
 
+Snapshots (*Take Snapshot*, the session start) are git commits under `refs/vibe-review/snapshots/`. To look at them: `git for-each-ref refs/vibe-review/`; to delete them all: `git for-each-ref --format="%(refname)" refs/vibe-review/ | xargs -n1 git update-ref -d`. What each window compares with lives in `src/workspace/BaselineService.ts`; the graph, the status bar and *Log Changes* all ask it.
+
 ## How the code is organized
 
 ```
 src/
   core/          Language-agnostic. Types, the strategy interface, the registry, the graph builder.
-  changes/       Reads git's view of the changes (git diff, untracked files).
+  changes/       Reads git's view of the changes (git diff, untracked files) and saves snapshots.
   languages/     One folder per language, registered in languages/index.ts.
   frameworks/    One folder per framework (Next.js...), registered in frameworks/index.ts.
   parser/        Loads tree-sitter grammars (WASM).

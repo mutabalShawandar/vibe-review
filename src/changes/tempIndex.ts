@@ -15,6 +15,16 @@ export const TEMP_INDEX_CONFIG = ['-c', 'core.splitIndex=false'];
 /** Start of the name of every temporary folder, so stray ones are easy to recognise. */
 export const TEMP_INDEX_DIR_PREFIX = 'vibe-review-index-';
 
+/**
+ * The start of the name for a new temporary folder of this process:
+ * `vibe-review-index-<pid>-`, to which mkdtemp adds six random characters. The process id
+ * says who owns the folder, so the sweep on startup (see tempFolderSweep.ts) can tell the
+ * folders of a crashed VS Code from those of a window that is still running.
+ */
+export function tempIndexDirPrefix(): string {
+  return `${TEMP_INDEX_DIR_PREFIX}${process.pid}-`;
+}
+
 /** A private index file that lives only for the duration of one `withTempIndex` call. */
 export interface TempIndex {
   /** Absolute path of the index file. It does not exist until something writes it. */
@@ -63,7 +73,7 @@ export async function withTempIndex<T>(
 ): Promise<T> {
   // A fresh folder per call: git also creates "<index>.lock" next to the index file,
   // and deleting the whole folder afterwards cleans up both.
-  const tempDir = await fs.mkdtemp(path.join(parentDir, TEMP_INDEX_DIR_PREFIX));
+  const tempDir = await fs.mkdtemp(path.join(parentDir, tempIndexDirPrefix()));
 
   try {
     return await fn(tempIndexAt(path.join(tempDir, 'index')));

@@ -72,8 +72,13 @@ const userState = () => ({
   files: workingFiles(),
 });
 
-/** Temporary index folders left in the system temp folder by GitSnapshot. */
-const leftoverTempIndexes = () => readdirSync(tmpdir()).filter((name) => name.startsWith('vibe-review-index-'));
+/**
+ * Temporary index folders left in the system temp folder by GitSnapshot. Only this test
+ * process's own (the name holds the process id), so folders of other test files running at
+ * the same time, or the startup sweep deleting a crashed run's folders, cannot disturb the count.
+ */
+const leftoverTempIndexes = () =>
+  readdirSync(tmpdir()).filter((name) => name.startsWith(`vibe-review-index-${process.pid}-`));
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'vibe-review-snap-'));

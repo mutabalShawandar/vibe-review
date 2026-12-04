@@ -2,7 +2,8 @@ import { Background, Controls, ReactFlow, ReactFlowProvider, useReactFlow } from
 import type { Edge } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphModel, GraphScope } from '../../src/core/types';
-import type { HostMessage } from '../../src/ui/messages';
+import { compareMenu, menuValue, targetOf } from '../../src/ui/compareWith';
+import type { BaselineInfo, HostMessage } from '../../src/ui/messages';
 import { CardActions } from './FileCard';
 import type { RowMark } from './layout';
 import { computeRoute, editorMarks, rangeOf } from './route';
@@ -35,6 +36,8 @@ export function App() {
   const [paused, setPaused] = useState(false);
   // Bumped by "Resume follow"; the graph goes to the file being edited, or else the one edited last.
   const [resumes, setResumes] = useState(0);
+  // What the graph compares with, and the other choices; null hides the menu (not a git repository).
+  const [baselines, setBaselines] = useState<BaselineInfo | null>(null);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<HostMessage>) => {
@@ -51,6 +54,8 @@ export function App() {
         setState({ kind: 'loading', message: message.message });
       } else if (message.type === 'error') {
         setState({ kind: 'error', message: message.message });
+      } else if (message.type === 'baselines') {
+        setBaselines(message.baselines);
       }
     };
     window.addEventListener('message', onMessage);
@@ -91,6 +96,7 @@ export function App() {
             </select>
           </label>
         )}
+        {baselines && <CompareMenu info={baselines} />}
         <button className="toggle-button" aria-pressed={fullView} onClick={() => setFullView(!fullView)} title="Show every symbol of every file, not only what changed in the big ones">
           Full view
         </button>
@@ -127,6 +133,35 @@ export function App() {
         <Body state={state} viewKind={viewKind} fullView={fullView} setFullView={setFullView} follow={follow} paused={paused} setPaused={setPaused} resumes={resumes} />
       </main>
     </div>
+  );
+}
+
+/**
+ * The "Compare with" menu: what counts as changed. The last commit, the session start, a
+ * snapshot, or a new snapshot taken right now. The host owns the choice; this only asks for
+ * another one, and shows the current one as selected once the host confirms it.
+ */
+function CompareMenu({ info }: { info: BaselineInfo }) {
+  const entries = compareMenu(info);
+  return (
+    <label className="follow" title="What the changes are compared with: the last commit, or the files as they were at a snapshot">
+      Compare with
+      <select
+        value={menuValue(info.current)}
+        onChange={(event) => {
+          const target = targetOf(event.target.value);
+          // Anything that is not a target is "Take snapshot now". The select stays on the current
+          // entry (its value comes from the host), and moves to the new snapshot when it is taken.
+          vscode.postMessage(target ? { type: 'compareWith', target } : { type: 'takeSnapshot' });
+        }}
+      >
+        {entries.map((entry) => (
+          <option key={entry.value} value={entry.value}>
+            {entry.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
